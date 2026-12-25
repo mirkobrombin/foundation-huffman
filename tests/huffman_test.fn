@@ -1,0 +1,174 @@
+package huffman
+
+import vec
+
+fn wordsOf(values [i32]) vec.Words {
+    var out = vec.NewWords()
+    for value in values {
+        const word = u64.From(value) else {
+            panic("a negative number")
+        }
+        out.Push(word)
+    }
+    out
+}
+
+fn isSame(left vec.Words, right vec.Words) bool {
+    if left.Len() != right.Len() return false
+    var at usize = 0
+    while at < left.Len() {
+        if left.At(at) != right.At(at) return false
+        at += 1
+    }
+    true
+}
+
+fn cost(counts vec.Words, lengths vec.Words) u64 {
+    var out u64 = 0
+    var at usize = 0
+    while at < counts.Len() {
+        out += counts.At(at) * lengths.At(at)
+        at += 1
+    }
+    out
+}
+
+// Finds the least cost without a limit by joining the two rarest again and
+// again.
+fn leastCost(counts vec.Words) u64 {
+    var left = counts.Copy()
+    var out u64 = 0
+    while true {
+        const one = takeRarest(&left)
+        const two = takeRarest(&left)
+        if two == 0 return out
+        out += one + two
+        left.Push(one + two)
+    }
+    out
+}
+
+fn takeRarest(&counts vec.Words) u64 {
+    var best u64 = 0
+    var place usize = 0
+    var at usize = 0
+    while at < counts.Len() {
+        const count = counts.At(at)
+        if count > 0 && (best == 0 || count < best) {
+            best = count
+            place = at
+        }
+        at += 1
+    }
+    if best > 0 {
+        counts.Set(place, 0)
+    }
+    best
+}
+
+struct dice {
+    state u64
+
+    fn roll(&self, most u64) u64 {
+        const next = (self.state * 48271) % 2147483647
+        self.state = next
+        next % most
+    }
+}
+
+fn lengthsOf(counts vec.Words, most u64) vec.Words {
+    const out = Lengths(counts, most) else {
+        panic("there are no codes")
+    }
+    out
+}
+
+test "codes are the shortest and are found again" {
+    var dice = dice { state = 5 }
+    var round = 0
+    while round < 400 {
+        var counts = vec.NewWords()
+        const size = dice.roll(300) + 2
+        const shape = dice.roll(12)
+        while u64.From(counts.Len()) < size {
+            const small = dice.roll(power(dice.roll(shape + 1) + 1))
+            counts.Push(small * dice.roll(3))
+        }
+        counts.Push(1)
+        counts.Push(2)
+        const free = lengthsOf(counts, 32)
+        expect(IsFull(free) && cost(counts, free) == leastCost(counts))
+        const less = lengthsOf(counts, 9)
+        expect(IsFull(less) && cost(counts, less) >= cost(counts, free))
+        findAll(free)
+        findAll(less)
+        round += 1
+    }
+}
+
+fn findAll(lengths vec.Words) void {
+    const codes = Codes(lengths)
+    const low = NewLowDecoder(lengths) else {
+        panic("no decoder")
+    }
+    const high = NewHighDecoder(lengths) else {
+        panic("no decoder")
+    }
+    const longest = low.Longest()
+    var at usize = 0
+    while at < lengths.Len() {
+        const length = lengths.At(at)
+        const code = codes.At(at)
+        if length > 0 {
+            const wanted = u64.From(at) * 256 + length
+            const free = longest - length
+            // What follows the code must not matter.
+            const rest = power(free) - 1
+            expect(high.Find((code << free) | rest) == wanted)
+            expect(high.Find(code << free) == wanted)
+            const turned = Reversed(code, length)
+            expect(low.Find(turned) == wanted)
+            expect(low.Find(turned | (rest << length)) == wanted)
+        }
+        at += 1
+    }
+}
+
+test "the codes are those of RFC 1951" {
+    const lengths = wordsOf([3, 3, 3, 3, 3, 2, 4, 4])
+    expect(isSame(Codes(lengths), wordsOf([2, 3, 4, 5, 6, 0, 14, 15])))
+    expect(Reversed(6, 3) == 3 && Reversed(1, 4) == 8)
+}
+
+test "a limit is kept" {
+    const counts = wordsOf([1, 1, 2, 3, 5, 8, 13, 21, 34, 55, 89, 144])
+    expect(lengthsOf(counts, 32).At(0) == 11)
+    const less = lengthsOf(counts, 4)
+    var at usize = 0
+    while at < less.Len() {
+        expect(less.At(at) <= 4 && less.At(at) > 0)
+        at += 1
+    }
+    expect(IsFull(less) && Lengths(counts, 3).IsNone())
+}
+
+test "few symbols have codes too" {
+    expect(isSame(lengthsOf(wordsOf([0, 0]), 9), wordsOf([0, 0])))
+    const one = lengthsOf(wordsOf([0, 7, 0]), 9)
+    expect(isSame(one, wordsOf([0, 1, 0])) && !IsFull(one))
+    const decoder = NewLowDecoder(one) else {
+        panic("no decoder")
+    }
+    expect(decoder.Find(0) == 257 && (decoder.Find(1) & 255) == 0)
+    const none = NewHighDecoder(wordsOf([0, 0])) else {
+        panic("no decoder")
+    }
+    expect(none.Longest() == 0 && (none.Find(0) & 255) == 0)
+}
+
+test "impossible lengths are refused" {
+    expect(NewLowDecoder(wordsOf([1, 1, 1])).IsNone())
+    expect(NewHighDecoder(wordsOf([1, 2, 3, 3, 9])).IsNone())
+    expect(NewHighDecoder(wordsOf([40])).IsNone())
+    expect(!IsFull(wordsOf([1, 2, 3])) && IsFull(wordsOf([1, 2, 3, 3])))
+}

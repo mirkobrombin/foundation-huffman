@@ -1,0 +1,181 @@
+package huffman
+
+import vec
+
+// Finds symbols by their codes. Codes of up to 9 bits take one look into a
+// table.
+struct Decoder {
+    // Holds for each beginning a symbol times 256 and the bits of its code.
+    quick vec.Words
+    isLow bool
+    // Hold how many codes there are of each length, and the symbols in the
+    // order of their codes.
+    counts vec.Words
+    symbols vec.Words
+    longest u64
+
+    // Returns the bits of the longest code, which is how many bits `Find`
+    // needs.
+    fn Longest(self) u64 {
+        self.longest
+    }
+
+    // Finds the symbol that the next bits begin with, given `Longest` of them.
+    // Returns the symbol times 256 plus the bits of its code. The lowest byte
+    // is zero when no code is like that.
+    fn Find(self, bits u64) u64 {
+        var place = bits & 511
+        if !self.isLow {
+            place = highOf(bits, self.longest)
+        }
+        const entry = self.quick.At(usize.From(place))
+        if entry > 0 return entry - 1
+        self.slow(bits)
+    }
+
+    fn slow(self, bits u64) u64 {
+        var code u64 = 0
+        var first u64 = 0
+        var index u64 = 0
+        var length u64 = 1
+        while length <= self.longest {
+            var bit = (bits >> (length - 1)) & 1
+            if !self.isLow {
+                bit = (bits >> (self.longest - length)) & 1
+            }
+            code = code * 2 + bit
+            first = first * 2
+            const count = self.counts.At(usize.From(length))
+            if code < first + count && code >= first {
+                const place = usize.From(index + (code - first))
+                return self.symbols.At(place) * 256 + length
+            }
+            index += count
+            first += count
+            length += 1
+        }
+        noCode()
+    }
+}
+
+fn noCode() u64 {
+    const one u64 = 256
+    one << 40
+}
+
+// Takes the first 9 bits, or fills up what is shorter.
+fn highOf(bits u64, longest u64) u64 {
+    if longest >= 9 return bits >> (longest - 9)
+    bits << (9 - longest)
+}
+
+// Makes a decoder from the bits of the code of each symbol, for codes whose
+// first bit is the lowest of what is read. Lengths that need more codes than
+// there are give nothing. Lengths that leave codes free are taken: ask
+// `IsFull` when a format forbids them.
+fn NewLowDecoder(lengths vec.Words) Option<Decoder> {
+    newDecoder(lengths, true)
+}
+
+// Makes a decoder for codes whose first bit is the highest of what is read.
+fn NewHighDecoder(lengths vec.Words) Option<Decoder> {
+    newDecoder(lengths, false)
+}
+
+fn newDecoder(lengths vec.Words, isLow bool) Option<Decoder> {
+    if used(lengths) > whole() return .None
+    var counts = vec.NewWords()
+    counts.Resize(33, 0)
+    var longest u64 = 0
+    var at usize = 0
+    while at < lengths.Len() {
+        const length = lengths.At(at)
+        if length > longest {
+            longest = length
+        }
+        counts.Set(usize.From(length), counts.At(usize.From(length)) + 1)
+        at += 1
+    }
+    counts.Set(0, 0)
+    var out = Decoder {
+        quick = vec.NewWords()
+        isLow = isLow
+        counts = counts
+        symbols = vec.NewWords()
+        longest = longest
+    }
+    out.fill(lengths)
+    .Some(out)
+}
+
+methods Decoder {
+    fn fill(&self, lengths vec.Words) void {
+        self.quick.Resize(512, 0)
+        var starts = vec.NewWords()
+        var sum u64 = 0
+        var length usize = 0
+        while length < self.counts.Len() {
+            starts.Push(sum)
+            sum += self.counts.At(length)
+            length += 1
+        }
+        self.symbols.Resize(usize.From(sum), 0)
+        const codes = Codes(lengths)
+        var at usize = 0
+        while at < lengths.Len() {
+            const length = lengths.At(at)
+            if length > 0 {
+                const place = starts.At(usize.From(length))
+                self.symbols.Set(usize.From(place), u64.From(at))
+                starts.Set(usize.From(length), place + 1)
+                self.enter(u64.From(at), codes.At(at), length)
+            }
+            at += 1
+        }
+    }
+
+    // Puts a short code at all places that begin with it.
+    fn enter(&self, symbol u64, code u64, length u64) void {
+        if length > 9 {
+            return
+        }
+        const entry = symbol * 256 + length + 1
+        var place = code << (9 - length)
+        var step u64 = 1
+        if self.isLow {
+            place = Reversed(code, length)
+            step = power(length)
+        }
+        var left = power(9 - length)
+        while left > 0 {
+            self.quick.Set(usize.From(place), entry)
+            place += step
+            left -= 1
+        }
+    }
+}
+
+fn whole() u64 {
+    power(32)
+}
+
+// Adds up which part of all codes some lengths use, in parts of 2 to the 32nd.
+// Longer codes than 32 bits count as too many.
+fn used(lengths vec.Words) u64 {
+    var out u64 = 0
+    var at usize = 0
+    while at < lengths.Len() {
+        const length = lengths.At(at)
+        if length > 32 return whole() + 1
+        if length > 0 {
+            out += power(32 - length)
+        }
+        at += 1
+    }
+    out
+}
+
+// Tells whether the lengths leave no code free, as most formats want.
+fn IsFull(lengths vec.Words) bool {
+    used(lengths) == whole()
+}

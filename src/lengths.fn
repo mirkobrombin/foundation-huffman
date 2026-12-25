@@ -1,0 +1,214 @@
+package huffman
+
+import vec
+
+// Finds how many bits the code of each symbol takes so that all symbols
+// together take the fewest. `counts` tells how often each one is seen, and no
+// code gets more bits than `most`. A symbol that is never seen gets none. A
+// symbol that is alone gets one bit, though half of the codes are free then.
+// Nothing is returned when there are too many symbols for so few bits.
+fn Lengths(counts vec.Words, most u64) Option<vec.Words> {
+    var order = seenOnes(counts)
+    var out = vec.NewWords()
+    out.Resize(counts.Len(), 0)
+    const count = order.Len()
+    if count == 0 return .Some(out)
+    if count == 1 {
+        out.Set(order.At(0), 1)
+        return .Some(out)
+    }
+    if most < 63 && u64.From(count) > power(most) return .None
+    const bits = merged(order, most)
+    var at usize = 0
+    while at < count {
+        out.Set(order.At(at), bits.At(at))
+        at += 1
+    }
+    .Some(out)
+}
+
+fn power(of u64) u64 {
+    const one u64 = 1
+    one << of
+}
+
+// The symbols that were seen, from the rarest on.
+struct ordered {
+    all vec.Vec<seen>
+
+    fn Len(self) usize {
+        self.all.Len()
+    }
+
+    fn At(self, at usize) usize {
+        const out = self.all.At(at, sameSeen) else {
+            return 0
+        }
+        out.symbol
+    }
+
+    fn count(self, at usize) u64 {
+        const out = self.all.At(at, sameSeen) else {
+            return 0
+        }
+        out.count
+    }
+}
+
+struct seen {
+    symbol usize
+    count u64
+}
+
+fn sameSeen(from seen) seen {
+    seen { symbol = from.symbol count = from.count }
+}
+
+fn seenOnes(counts vec.Words) ordered {
+    var all = vec.New<seen>()
+    var at usize = 0
+    while at < counts.Len() {
+        if counts.At(at) > 0 {
+            all.Push(seen { symbol = at count = counts.At(at) })
+        }
+        at += 1
+    }
+    all.Sort(fn(left seen, right seen) i32 {
+        if left.count < right.count return -1
+        if left.count > right.count return 1
+        if left.symbol < right.symbol return -1
+        1
+    })
+    ordered { all = all }
+}
+
+// Merges packages, the way of Larmore and Hirschberg. Each round puts the
+// pairs of the round before among the symbols. What the cheapest entries of
+// the last round are made of tells the bits.
+fn merged(order ordered, most u64) vec.Words {
+    const count = order.Len()
+    var rounds = vec.New<vec.Words>()
+    var last = vec.NewWords()
+    var round u64 = 0
+    while round < most {
+        // Holds for each entry how many symbols stand up to it.
+        var symbols = vec.NewWords()
+        const next = mergedOnce(order, last, &symbols)
+        rounds.Push($symbols)
+        last = next
+        round += 1
+    }
+    var out = vec.NewWords()
+    out.Resize(count, 0)
+    var taken = count * 2 - 2
+    var at = rounds.Len()
+    while at > 0 && taken > 0 {
+        at -= 1
+        const symbols = rounds.At(at, copyWords) else {
+            break
+        }
+        const lone = usize.From(symbols.At(taken - 1))
+        var one usize = 0
+        while one < lone {
+            out.Set(one, out.At(one) + 1)
+            one += 1
+        }
+        taken = (taken - lone) * 2
+    }
+    out
+}
+
+fn mergedOnce(
+    order ordered,
+    last vec.Words,
+    &symbols vec.Words
+) vec.Words {
+    const count = order.Len()
+    var out = vec.NewWords()
+    var symbol usize = 0
+    var pair usize = 0
+    while symbol < count || pair + 1 < last.Len() {
+        const isPair = pair + 1 < last.Len()
+        var both u64 = 0
+        if isPair {
+            both = last.At(pair) + last.At(pair + 1)
+        }
+        const single = order.count(symbol)
+        if symbol < count && (!isPair || single <= both) {
+            out.Push(single)
+            symbol += 1
+        } else {
+            out.Push(both)
+            pair += 2
+        }
+        symbols.Push(u64.From(symbol))
+    }
+    out
+}
+
+fn copyWords(from vec.Words) vec.Words {
+    from.Copy()
+}
+
+// Returns the canonical code of each symbol from the bits of all: shorter
+// codes come first, and codes of the same length in the order of their
+// symbols. The first bit of a code is its highest.
+fn Codes(lengths vec.Words) vec.Words {
+    var next = vec.NewWords()
+    next.Resize(65, 0)
+    var at usize = 0
+    while at < lengths.Len() {
+        const length = usize.From(lengths.At(at))
+        next.Set(length, next.At(length) + 1)
+        at += 1
+    }
+    next.Set(0, 0)
+    var code u64 = 0
+    at = 1
+    while at < 65 {
+        const count = next.At(at)
+        next.Set(at, code)
+        code = (code + count) * 2
+        if count == 0 && isLast(next, at) {
+            break
+        }
+        at += 1
+    }
+    var out = vec.NewWords()
+    at = 0
+    while at < lengths.Len() {
+        const length = usize.From(lengths.At(at))
+        if length == 0 {
+            out.Push(0)
+        } else {
+            out.Push(next.At(length))
+            next.Set(length, next.At(length) + 1)
+        }
+        at += 1
+    }
+    out
+}
+
+// Tells whether there are no counts from a place on.
+fn isLast(counts vec.Words, from usize) bool {
+    var at = from + 1
+    while at < counts.Len() {
+        if counts.At(at) > 0 return false
+        at += 1
+    }
+    true
+}
+
+// Turns the bits of a code around, for formats that write its first bit as the
+// lowest one, such as Deflate and Brotli.
+fn Reversed(code u64, length u64) u64 {
+    var out u64 = 0
+    var rest = code
+    var left = length
+    while left > 0 {
+        out = (out << 1) | (rest & 1)
+        rest = rest >> 1
+        left -= 1
+    }
+    out
+}
