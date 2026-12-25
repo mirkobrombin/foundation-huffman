@@ -7,6 +7,7 @@ The best prefix codes for symbols, for Foundation programs that read or write pa
 - `Codes` returns the canonical codes, and `Reversed` turns one around for Deflate and Brotli.
 - `NewLowDecoder` and `NewHighDecoder` find the symbol that some bits begin with. Codes of up to 9 bits take one look into a
   table.
+- `NewLowDecoders` and `NewHighDecoders` hold many codes together, for formats that change between them all the time.
 - `IsFull` tells whether some lengths leave codes free, which most formats forbid.
 
 The package `bitio` reads and writes the bits.

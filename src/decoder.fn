@@ -5,68 +5,20 @@ import vec
 // Finds symbols by their codes. Codes of up to 9 bits take one look into a
 // table.
 struct Decoder {
-    // Holds for each beginning a symbol times 256 and the bits of its code.
-    quick vec.Words
-    isLow bool
-    // Hold how many codes there are of each length, and the symbols in the
-    // order of their codes.
-    counts vec.Words
-    symbols vec.Words
-    longest u64
+    set DecoderSet
 
     // Returns the bits of the longest code, which is how many bits `Find`
     // needs.
     fn Longest(self) u64 {
-        self.longest
+        self.set.Longest(0)
     }
 
     // Finds the symbol that the next bits begin with, given `Longest` of them.
     // Returns the symbol times 256 plus the bits of its code. The lowest byte
     // is zero when no code is like that.
     fn Find(self, bits u64) u64 {
-        var place = bits & 511
-        if !self.isLow {
-            place = highOf(bits, self.longest)
-        }
-        const entry = self.quick.At(usize.From(place))
-        if entry > 0 return entry - 1
-        self.slow(bits)
+        self.set.Find(0, bits)
     }
-
-    fn slow(self, bits u64) u64 {
-        var code u64 = 0
-        var first u64 = 0
-        var index u64 = 0
-        var length u64 = 1
-        while length <= self.longest {
-            var bit = (bits >> (length - 1)) & 1
-            if !self.isLow {
-                bit = (bits >> (self.longest - length)) & 1
-            }
-            code = code * 2 + bit
-            first = first * 2
-            const count = self.counts.At(usize.From(length))
-            if code < first + count && code >= first {
-                const place = usize.From(index + (code - first))
-                return self.symbols.At(place) * 256 + length
-            }
-            index += count
-            first += count
-            length += 1
-        }
-        noCode()
-    }
-}
-
-fn noCode() u64 {
-    const one u64 = 256
-    one << 40
-}
-
-// Takes the first 9 bits, or fills up what is shorter.
-fn highOf(bits u64, longest u64) u64 {
-    if longest >= 9 return bits >> (longest - 9)
-    bits << (9 - longest)
 }
 
 // Makes a decoder from the bits of the code of each symbol, for codes whose
@@ -74,61 +26,135 @@ fn highOf(bits u64, longest u64) u64 {
 // there are give nothing. Lengths that leave codes free are taken: ask
 // `IsFull` when a format forbids them.
 fn NewLowDecoder(lengths vec.Words) Option<Decoder> {
-    newDecoder(lengths, true)
+    newDecoder(lengths, NewLowDecoders())
 }
 
 // Makes a decoder for codes whose first bit is the highest of what is read.
 fn NewHighDecoder(lengths vec.Words) Option<Decoder> {
-    newDecoder(lengths, false)
+    newDecoder(lengths, NewHighDecoders())
 }
 
-fn newDecoder(lengths vec.Words, isLow bool) Option<Decoder> {
-    if used(lengths) > whole() return .None
-    var counts = vec.NewWords()
-    counts.Resize(33, 0)
-    var longest u64 = 0
-    var at usize = 0
-    while at < lengths.Len() {
-        const length = lengths.At(at)
-        if length > longest {
-            longest = length
+fn newDecoder(lengths vec.Words, $empty DecoderSet) Option<Decoder> {
+    var set = empty
+    if !set.Add(lengths) return .None
+    .Some(Decoder { set = set })
+}
+
+// Holds many codes together, for formats that change between them all the
+// time, such as Brotli and JPEG. They are numbered in the order they came.
+struct DecoderSet {
+    isLow bool
+    // Holds 512 entries for each code: for each beginning a symbol times 256
+    // and its bits, plus one.
+    quick vec.Words
+    // Holds 33 entries for each code: how many symbols have each length. The
+    // first one is the longest length.
+    counts vec.Words
+    // Holds the symbols in the order of their codes, and where those of each
+    // code start.
+    symbols vec.Words
+    starts vec.Words
+
+    // Counts the codes.
+    fn Len(self) usize {
+        self.starts.Len()
+    }
+
+    // Adds a code from the bits of each symbol. Returns whether there are
+    // enough codes for them, and adds nothing if not.
+    fn Add(&self, lengths vec.Words) bool {
+        if used(lengths) > whole() return false
+        const start = self.symbols.Len()
+        const base = self.counts.Len()
+        self.starts.Push(u64.From(start))
+        self.quick.Resize(self.quick.Len() + 512, 0)
+        self.counts.Resize(base + 33, 0)
+        self.count(lengths, base)
+        self.fill(lengths, base, start)
+        true
+    }
+
+    // Adds a code of one symbol that takes no bits at all.
+    fn AddLone(&self, symbol u64) void {
+        self.starts.Push(u64.From(self.symbols.Len()))
+        self.quick.Resize(self.quick.Len() + 512, symbol * 256 + 1)
+        self.counts.Resize(self.counts.Len() + 33, 0)
+    }
+
+    // Returns the bits of the longest code of one of the codes.
+    fn Longest(self, index usize) u64 {
+        self.counts.At(index * 33)
+    }
+
+    // Finds a symbol in one of the codes, as `Decoder.Find` does. With codes
+    // whose first bit is the lowest there may be more bits than needed.
+    fn Find(self, index usize, bits u64) u64 {
+        var place = bits & 511
+        if !self.isLow {
+            place = highOf(bits, self.Longest(index))
         }
-        counts.Set(usize.From(length), counts.At(usize.From(length)) + 1)
-        at += 1
+        const entry = self.quick.At(index * 512 + usize.From(place))
+        if entry > 0 return entry - 1
+        self.slow(index, bits)
     }
-    counts.Set(0, 0)
-    var out = Decoder {
-        quick = vec.NewWords()
-        isLow = isLow
-        counts = counts
-        symbols = vec.NewWords()
-        longest = longest
-    }
-    out.fill(lengths)
-    .Some(out)
 }
 
-methods Decoder {
-    fn fill(&self, lengths vec.Words) void {
-        self.quick.Resize(512, 0)
-        var starts = vec.NewWords()
-        var sum u64 = 0
-        var length usize = 0
-        while length < self.counts.Len() {
-            starts.Push(sum)
-            sum += self.counts.At(length)
+// Starts a set for codes whose first bit is the lowest of what is read.
+fn NewLowDecoders() DecoderSet {
+    newSet(true)
+}
+
+// Starts a set for codes whose first bit is the highest of what is read.
+fn NewHighDecoders() DecoderSet {
+    newSet(false)
+}
+
+fn newSet(isLow bool) DecoderSet {
+    DecoderSet {
+        isLow = isLow
+        quick = vec.NewWords()
+        counts = vec.NewWords()
+        symbols = vec.NewWords()
+        starts = vec.NewWords()
+    }
+}
+
+methods DecoderSet {
+    fn count(&self, lengths vec.Words, base usize) void {
+        var longest u64 = 0
+        var at usize = 0
+        while at < lengths.Len() {
+            const length = lengths.At(at)
+            if length > longest {
+                longest = length
+            }
+            const place = base + usize.From(length)
+            self.counts.Set(place, self.counts.At(place) + 1)
+            at += 1
+        }
+        self.counts.Set(base, longest)
+    }
+
+    fn fill(&self, lengths vec.Words, base usize, start usize) void {
+        var next = vec.NewWords()
+        next.Push(0)
+        var sum = u64.From(start)
+        var length usize = 1
+        while length < 33 {
+            next.Push(sum)
+            sum += self.counts.At(base + length)
             length += 1
         }
         self.symbols.Resize(usize.From(sum), 0)
         const codes = Codes(lengths)
         var at usize = 0
         while at < lengths.Len() {
-            const length = lengths.At(at)
-            if length > 0 {
-                const place = starts.At(usize.From(length))
+            const bits = lengths.At(at)
+            if bits > 0 {
+                const place = next.At(usize.From(bits))
                 self.symbols.Set(usize.From(place), u64.From(at))
-                starts.Set(usize.From(length), place + 1)
-                self.enter(u64.From(at), codes.At(at), length)
+                next.Set(usize.From(bits), place + 1)
+                self.enter(u64.From(at), codes.At(at), bits)
             }
             at += 1
         }
@@ -146,13 +172,46 @@ methods Decoder {
             place = Reversed(code, length)
             step = power(length)
         }
+        const base = self.quick.Len() - 512
         var left = power(9 - length)
         while left > 0 {
-            self.quick.Set(usize.From(place), entry)
+            self.quick.Set(base + usize.From(place), entry)
             place += step
             left -= 1
         }
     }
+
+    fn slow(self, index usize, bits u64) u64 {
+        const longest = self.Longest(index)
+        const base = index * 33
+        var code u64 = 0
+        var first u64 = 0
+        var place = self.starts.At(index)
+        var length u64 = 1
+        while length <= longest {
+            var shift = length - 1
+            if !self.isLow {
+                shift = longest - length
+            }
+            code = code * 2 + ((bits >> shift) & 1)
+            first = first * 2
+            const count = self.counts.At(base + usize.From(length))
+            if code < first + count {
+                const symbol = usize.From(place + (code - first))
+                return self.symbols.At(symbol) * 256 + length
+            }
+            place += count
+            first += count
+            length += 1
+        }
+        0
+    }
+}
+
+// Takes the first 9 bits, or fills up what is shorter.
+fn highOf(bits u64, longest u64) u64 {
+    if longest >= 9 return bits >> (longest - 9)
+    bits << (9 - longest)
 }
 
 fn whole() u64 {

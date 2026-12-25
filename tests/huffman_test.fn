@@ -172,3 +172,35 @@ test "impossible lengths are refused" {
     expect(NewHighDecoder(wordsOf([40])).IsNone())
     expect(!IsFull(wordsOf([1, 2, 3])) && IsFull(wordsOf([1, 2, 3, 3])))
 }
+
+test "many codes stand in one set" {
+    var dice = dice { state = 77 }
+    var set = NewLowDecoders()
+    var all = vec.New<vec.Words>()
+    while all.Len() < 40 {
+        var counts = vec.NewWords()
+        while counts.Len() < 280 {
+            counts.Push(dice.roll(power(dice.roll(14) + 1)))
+        }
+        const lengths = lengthsOf(counts, 15)
+        expect(set.Add(lengths))
+        all.Push(lengths.Copy())
+    }
+    expect(!set.Add(wordsOf([1, 1, 1])) && set.Len() == 40)
+    set.AddLone(9)
+    expect(set.Find(40, 5) == 9 * 256 && set.Longest(40) == 0)
+    const held = set
+    all.Each(fn(index usize, lengths vec.Words) void capture(held) {
+        const codes = Codes(lengths)
+        var at usize = 0
+        while at < lengths.Len() {
+            const length = lengths.At(at)
+            if length > 0 {
+                const bits = Reversed(codes.At(at), length)
+                const wanted = u64.From(at) * 256 + length
+                expect(held.Find(index, bits) == wanted)
+            }
+            at += 1
+        }
+    })
+}
